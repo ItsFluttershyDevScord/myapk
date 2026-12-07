@@ -18,8 +18,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Instalar Android SDK
-        uses: android-actions/setup-android@v3
+      # El servidor de GitHub ya trae el Android SDK; solo se aceptan las licencias.
+      - name: Aceptar licencias del Android SDK
+        run: |
+          SDKM="$(command -v sdkmanager || ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -1)"
+          yes | "$SDKM" --licenses > /dev/null || true
 
       - name: Instalar Gradle
         uses: gradle/actions/setup-gradle@v4
