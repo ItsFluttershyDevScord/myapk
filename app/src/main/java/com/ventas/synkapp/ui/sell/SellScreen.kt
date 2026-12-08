@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,8 +21,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -47,6 +51,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -63,9 +69,12 @@ import com.ventas.synkapp.util.Fmt
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -80,6 +89,16 @@ class SellViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    // Lista de productos para vender sin escanear (con buscador)
+    val query = MutableStateFlow("")
+
+    val products: StateFlow<List<Product>> =
+        combine(repo.products.observeAll(), query) { list, q ->
+            val t = q.trim()
+            if (t.isEmpty()) list
+            else list.filter { it.name.contains(t, ignoreCase = true) || it.barcode.contains(t) }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var lastCode: String? = null
     private var lastSeen = 0L
@@ -115,7 +134,13 @@ class SellViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun addProduct(product: Product) {
+    /** Suma una unidad desde la lista de productos (sin escanear). */
+    fun addManual(product: Product) {
+        if (checkingOut) return
+        addProduct(product, announce = false)
+    }
+
+    private fun addProduct(product: Product, announce: Boolean = true) {
         val inCart = _cart.value.firstOrNull { it.product.id == product.id }?.quantity ?: 0
         if (inCart + 1 > product.stock) {
             say(
@@ -128,7 +153,7 @@ class SellViewModel(app: Application) : AndroidViewModel(app) {
             if (inCart == 0) list + CartLine(product, 1)
             else list.map { if (it.product.id == product.id) CartLine(product, inCart + 1) else it }
         }
-        say("Agregado: ${product.name}")
+        if (announce) say("Agregado: ${product.name}")
     }
 
     fun increment(productId: Long) {
@@ -191,6 +216,9 @@ fun SellScreen(vm: SellViewModel = viewModel()) {
     val haptic = LocalHapticFeedback.current
     val cameraPermission = rememberCameraPermission()
     var torch by rememberSaveable { mutableStateOf(false) }
+    var showManual by rememberSaveable { mutableStateOf(false) }
+    val products by vm.products.collectAsStateWithLifecycle()
+    val query by vm.query.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         if (!cameraPermission.granted) cameraPermission.request()
@@ -259,6 +287,29 @@ fun SellScreen(vm: SellViewModel = viewModel()) {
                         TextButton(onClick = cameraPermission.request) { Text("Dar permiso") }
                     }
                 }
+            }
+
+            // Vender sin escanear
+            OutlinedButton(
+                onClick = { showManual = true },
+                modifier = Modifier
+                    .padding(horizontal = 16.dp)
+                    .fillMaxWidth()
+            ) { Text("Agregar sin escanear") }
+
+            if (showManual) {
+                ManualAddDialog(
+                    products = products,
+                    cart = cart,
+                    query = query,
+                    onQuery = { vm.query.value = it },
+                    onAdd = vm::addManual,
+                    onRemove = vm::decrement,
+                    onClose = {
+                        showManual = false
+                        vm.query.value = ""
+                    }
+                )
             }
 
             // Carrito
@@ -334,6 +385,107 @@ fun SellScreen(vm: SellViewModel = viewModel()) {
                             }
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/** Lista de productos con buscador para agregar a la venta sin escanear, eligiendo la cantidad con + y −. */
+@Composable
+private fun ManualAddDialog(
+    products: List<Product>,
+    cart: List<CartLine>,
+    query: String,
+    onQuery: (String) -> Unit,
+    onAdd: (Product) -> Unit,
+    onRemove: (Long) -> Unit,
+    onClose: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.85f)
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Agregar sin escanear", style = MaterialTheme.typography.titleLarge)
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQuery,
+                    singleLine = true,
+                    placeholder = { Text("Buscar producto") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                )
+
+                if (products.isEmpty()) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "No se encontró ningún producto",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    LazyColumn(Modifier.weight(1f)) {
+                        items(products, key = { it.id }) { p ->
+                            val qty = cart.firstOrNull { it.product.id == p.id }?.quantity ?: 0
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        p.name,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        if (p.stock <= 0) "Agotado"
+                                        else "${Fmt.money(p.price)} · stock ${p.stock}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (p.stock <= 0) MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (qty > 0) {
+                                    IconButton(onClick = { onRemove(p.id) }) {
+                                        Text("−", fontSize = 22.sp)
+                                    }
+                                    Text("$qty", fontWeight = FontWeight.Bold)
+                                }
+                                IconButton(onClick = { onAdd(p) }, enabled = qty < p.stock) {
+                                    Icon(Icons.Default.Add, contentDescription = "Sumar uno")
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                ) {
+                    Text(
+                        if (cart.isEmpty()) "Cerrar"
+                        else "Listo · ${cart.sumOf { it.quantity }} en la venta"
+                    )
                 }
             }
         }
