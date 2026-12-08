@@ -11,3 +11,4 @@ keystore.properties
 keystore/
 *.jks
 *.keystore
+!app/test-signing.jks

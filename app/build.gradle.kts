@@ -26,6 +26,14 @@ android {
     }
 
     signingConfigs {
+        // Clave fija SOLO para las versiones de prueba (debug), para que se puedan instalar
+        // una encima de otra. No es secreta; la versión final usa la clave "release".
+        create("test") {
+            storeFile = file("test-signing.jks")
+            storePassword = "synktest"
+            keyAlias = "synktest"
+            keyPassword = "synktest"
+        }
         create("release") {
             if (keystoreProps.isNotEmpty()) {
                 storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
@@ -37,6 +45,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("test")
+        }
         release {
             isMinifyEnabled = false
             if (keystoreProps.isNotEmpty()) {
